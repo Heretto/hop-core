@@ -14,6 +14,8 @@ class HopCoreSettings(BaseSettings):
     app_env: str = "development"
     app_secret_key: str
     app_debug: bool = False
+    # /docs, /redoc and /openapi.json. Unset: on, except with APP_ENV=production.
+    enable_api_docs: Optional[bool] = None
 
     # Database
     database_url: str

@@ -350,3 +350,55 @@ class TestNewDestinationNeedsSecrets:
                           json={"credentials": {"server_url": "https://b.example.com",
                                                 "secret": "s3cret-value"}})
         assert resp.status_code == 200
+
+
+class TestDestinationsCheckedOnSave:
+    """An internal address is refused when saved, not only when used."""
+
+    @pytest.mark.parametrize("url", [
+        "https://127.0.0.1", "https://169.254.169.254/latest", "https://10.0.0.5",
+        "https://[::1]:8443", "ftp://acme.heretto.com", "https://",
+    ])
+    def test_create_refuses(self, client, org, url):
+        resp = client.post("/api/v1/credentials", headers=org["admin"], json={
+            "type": "heretto", "name": f"Bad {uuid.uuid4().hex[:6]}",
+            "credentials": {**HERETTO, "server_url": url},
+        })
+        assert resp.status_code == 400
+        assert resp.json()["detail"].startswith("Server URL: ")
+
+    def test_update_refuses(self, client, org):
+        resp = client.put(f"/api/v1/credentials/{org['credential_id']}", headers=org["admin"],
+                          json={"credentials": {"server_url": "https://169.254.169.254",
+                                                "token": "a-new-token-value"}})
+        assert resp.status_code == 400
+        assert _stored(org["credential_id"]) == HERETTO
+
+    def test_unregistered_type_server_url_is_checked(self, client, new_user):
+        resp = client.post("/api/v1/credentials", headers=new_user["headers"], json={
+            "type": "custom", "name": "Custom", "credentials": {"server_url": "https://127.0.0.1"},
+        })
+        assert resp.status_code == 400
+
+    def test_unresolvable_host_is_saved(self, client, org):
+        """DNS trouble at save time isn't a reason to refuse; use is checked again."""
+        resp = client.post("/api/v1/credentials", headers=org["admin"], json={
+            "type": "heretto", "name": f"Later {uuid.uuid4().hex[:6]}",
+            "credentials": {**HERETTO, "server_url": "https://not-yet.invalid"},
+        })
+        assert resp.status_code == 200
+
+    def test_a_stored_value_does_not_block_a_rename(self, client, org):
+        db = get_session_factory()()
+        try:
+            from hop_core.core.security import encrypt_credentials
+            cred = db.query(Credential).filter(
+                Credential.id == uuid.UUID(org["credential_id"])).one()
+            cred.encrypted_data = encrypt_credentials({**HERETTO, "server_url": "https://10.0.0.5"})
+            db.commit()
+        finally:
+            db.close()
+
+        resp = client.put(f"/api/v1/credentials/{org['credential_id']}", headers=org["admin"],
+                          json={"name": "Renamed", "credentials": {"server_url": "https://10.0.0.5"}})
+        assert resp.status_code == 200

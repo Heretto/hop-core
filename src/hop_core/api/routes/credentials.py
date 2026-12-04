@@ -35,7 +35,7 @@ from hop_core.api.dependencies import (
     require_org_admin,
 )
 from hop_core.models.user import User
-from hop_core.core.security import encrypt_credentials, decrypt_credentials
+from hop_core.core.security import encrypt_credentials, decrypt_credentials, validate_server_url
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +147,35 @@ def _require_secrets_with_new_destination(
         )
 
 
+def _assert_destinations_allowed(
+    spec: Optional[CredentialTypeSpec],
+    payload: Dict[str, Any],
+    only: Optional[set] = None,
+) -> None:
+    """Refuse a destination field that points at a private or internal address.
+
+    Checked when a credential is saved, so it protects every consumer — not
+    only hop-core's own clients, which check again before each request, but
+    any host-app code that builds requests from the stored URL. A hostname
+    that doesn't resolve right now is let through; the check at call time
+    still applies.
+    """
+    labels = {f.name: f.label for f in spec.fields} if spec else {}
+    for name in sorted(_destination_fields(spec)):
+        if only is not None and name not in only:
+            continue
+        value = str(payload.get(name) or "").strip()
+        if not value:
+            continue
+        try:
+            validate_server_url(value, allow_unresolved=True)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"{labels.get(name, name)}: {exc}",
+            )
+
+
 def _member_org_id(context: CurrentUserContext) -> Optional[UUID]:
     """The token's organization, if the user is still a member of it."""
     if not context.user.is_active:
@@ -202,6 +231,7 @@ async def create_credential(
         )
 
     _assert_payload_complete(credential_data.type, credential_data.credentials)
+    _assert_destinations_allowed(get_spec(credential_data.type), credential_data.credentials)
 
     encrypted_data = encrypt_credentials(credential_data.credentials)
 
@@ -261,6 +291,12 @@ async def update_credential(
         spec = get_spec(credential.type)
         secret_fields = {f.name for f in spec.fields if f.secret} if spec else set()
         _require_secrets_with_new_destination(spec, existing_creds, credential_data.credentials)
+        # Only what this request changes: a stored value saved before this
+        # check existed shouldn't block renaming the credential.
+        _assert_destinations_allowed(spec, credential_data.credentials, only={
+            name for name, value in credential_data.credentials.items()
+            if str(value or "").strip() != str(existing_creds.get(name) or "").strip()
+        })
 
         for key, value in credential_data.credentials.items():
             # A secret submitted blank means "keep what is stored" — the form

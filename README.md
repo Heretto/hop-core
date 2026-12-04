@@ -120,8 +120,8 @@ def get_settings() -> AppSettings:
 
 | Variable | Description |
 |---|---|
-| `APP_SECRET_KEY` | Secret for session signing (32+ chars) |
-| `JWT_SECRET_KEY` | Secret for JWT signing (32+ chars) |
+| `APP_SECRET_KEY` | Secret for session signing (32+ chars; in production a shorter or placeholder value stops the app from starting) |
+| `JWT_SECRET_KEY` | Secret for JWT signing (32+ chars; same check) |
 | `ENCRYPTION_KEY` | Key for credential encryption (16+ chars) |
 | `DATABASE_URL` | SQLAlchemy URL, e.g. `sqlite:///./app.db` or `postgresql://...` |
 | `REDIS_URL` | Redis URL (reserved for future rate limiting backend) |
@@ -130,7 +130,8 @@ def get_settings() -> AppSettings:
 
 ```env
 CORS_ORIGINS=http://localhost:4200
-COOKIE_SECURE=false
+COOKIE_SECURE=false     # production warns at startup until this is true
+ENABLE_API_DOCS=        # /docs, /redoc, /openapi.json; unset: off only with APP_ENV=production
 SMTP_HOST=
 SMTP_FROM_EMAIL=
 
@@ -498,7 +499,11 @@ Four things the testers do deliberately:
 
 - **User-supplied hosts go through `validate_server_url`** — the Jira and
   Heretto URLs come from a form, so they are checked against loopback, link-local
-  and RFC-1918 ranges before any request. A test against `https://169.254.169.254`
+  and RFC-1918 ranges when the credential is **saved** (every `url`-typed field,
+  and `server_url` on unregistered types; a 400 names the field) and again before
+  any request. The save-time check protects host-app code that builds its own
+  requests from a stored URL; it lets through a hostname that doesn't resolve at
+  that moment, since the call-time check still applies. A test against `https://169.254.169.254`
   fails with "URL must not point to a private or internal address" and makes no
   request at all.
 - **Redirects are never followed.** A redirect is the simplest way for a host

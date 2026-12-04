@@ -16,6 +16,7 @@ from hop_core.db import init_engine, init_db
 from hop_core.core.rate_limit import limiter
 from hop_core.core.validation_errors import validation_exception_handler
 from hop_core.core.registration import check_registration_setting
+from hop_core.core.startup_checks import check_settings
 from hop_core.core.csrf import CSRFMiddleware
 from hop_core.core.oauth import init_oauth
 from hop_core.core.logging import setup_logging
@@ -69,7 +70,6 @@ def create_hop_app(
     # Caught here rather than as a 500 on the first person to sign up.
     if settings.single_org_mode and not (settings.single_org_slug or "").strip():
         raise RuntimeError("SINGLE_ORG_MODE is on but SINGLE_ORG_SLUG is not set.")
-    check_registration_setting(settings)
 
     init_engine(settings.database_url, echo=settings.app_debug)
 
@@ -77,6 +77,10 @@ def create_hop_app(
         level="DEBUG" if settings.app_debug else "INFO",
         use_json=(settings.app_env == "production"),
     )
+
+    # After logging is set up, so the warnings come out formatted.
+    check_registration_setting(settings)
+    check_settings(settings)
 
     init_oauth(
         microsoft_client_id=settings.microsoft_oauth_client_id,
@@ -101,12 +105,21 @@ def create_hop_app(
         yield
         logger.info("Shutting down...")
 
+    # The interactive docs and schema describe every endpoint to anyone who
+    # asks; in production they are off unless ENABLE_API_DOCS says otherwise.
+    docs_enabled = settings.enable_api_docs
+    if docs_enabled is None:
+        docs_enabled = settings.app_env != "production"
+
     app = FastAPI(
         title=title,
         description=description,
         version=version,
         lifespan=lifespan,
         redirect_slashes=False,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
     )
 
     # Rate limiting
