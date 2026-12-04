@@ -479,7 +479,7 @@ Everything importable from `@heretto/hop-ui`:
 
 | Class | Selector | Purpose | Inputs |
 |---|---|---|---|
-| `HopLoginComponent` | `hop-login` | Login + registration, SSO (Google/Microsoft), org selection | — |
+| `HopLoginComponent` | `hop-login` | Login + registration, SSO (Google/Microsoft), org selection. Offers "Create account" only when the backend reports `self_registration` | — |
 | `HopForgotPasswordComponent` | `hop-forgot-password` | Request password-reset email | — |
 | `HopResetPasswordComponent` | `hop-reset-password` | Token-based password reset | — |
 | `HopSSOCallbackComponent` | `hop-sso-callback` | OAuth redirect completion | — |
@@ -490,7 +490,7 @@ Everything importable from `@heretto/hop-ui`:
 | `HopDtdSetsComponent` | `hop-dtd-sets` | DTD sets section of HopAdmin: organization-default select, sets table (status chips, row menu: open, upload new version, make default, download), upload button, packaging guidance. Refreshes while anything is processing | outputs `countChange: number` |
 | `HopDtdSetDetailComponent` | `hop-dtd-set-detail` | One DTD set: processing banner, warnings, document types (base vs. specialized), package, agents using it, versions with restore/download, delete. Routed: `admin/dtd-sets/:dtdSetId` | via route params |
 | `HopDtdUploadDialogComponent` | `hop-dtd-upload-dialog` | Upload a set or a new version: drop zone + name/version/description, then the six processing steps live | `MatDialog` data: `HopDtdUploadDialogData` (`maxUploadMb`, `setId?`, `setName?`); result: `HopDtdUploadDialogResult` |
-| `HopCredentialsComponent` | `hop-credentials` | Credential management: a tab per registered type or group, forms built from each type's field spec, per-row connection testing | — |
+| `HopCredentialsComponent` | `hop-credentials` | Credential management: a tab per registered type or group, forms built from each type's field spec, per-row connection testing. Add, edit and delete are shown to organization admins only (the API enforces it); members list and test. The edit form asks for stored secrets again when a URL field changes | — |
 | `HopCredentialEditorDialogComponent` | `hop-credential-editor-dialog` | Schema-driven add/edit credential form (opened by HopCredentials) | `MatDialog` data: `HopCredentialEditorDialogData` |
 | `HopCredentialTestDialogComponent` | `hop-credential-test-dialog` | Connection-test result: status, timing, request line, response body in a code panel | `MatDialog` data: `HopCredentialTestDialogData` |
 | `HopAgentsComponent` | `hop-agents` | Agent list: the whole card opens the agent; an overflow menu holds duplicate, activate, delete | — |
@@ -544,7 +544,7 @@ interface AccountInfo { id: string; email: string; is_active: boolean; is_superu
 interface AccountUpdate { email?: string; current_password?: string; new_password?: string; }
 interface UserOrganizationInfo { id: string; name: string; slug: string; role: string; }
 interface LoginResponse { access_token: string; refresh_token: string; token_type: string; expires_at?: number; organizations?: UserOrganizationInfo[]; }
-interface SSOProviders { google: boolean; microsoft: boolean; sso_only: boolean; single_org_mode: boolean; google_client_id?: string; }
+interface SSOProviders { google: boolean; microsoft: boolean; sso_only: boolean; single_org_mode: boolean; self_registration?: boolean; google_client_id?: string; }
 type CredentialFieldType = 'text' | 'password' | 'email' | 'url' | 'select' | 'textarea';
 interface CredentialFieldOption { value: string; label: string; }
 interface CredentialField { name: string; label: string; type: CredentialFieldType; required: boolean; secret: boolean; summary: boolean; placeholder: string; help: string; options: CredentialFieldOption[]; }

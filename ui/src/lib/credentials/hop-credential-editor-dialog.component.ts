@@ -152,6 +152,41 @@ export class HopCredentialEditorDialogComponent implements OnInit {
     this.buildFieldControls();
     // Switching provider on a new credential swaps the whole field set.
     this.form.get('type')!.valueChanges.subscribe(() => this.buildFieldControls());
+    this.form.valueChanges.subscribe(() => this.updateSecretValidators());
+  }
+
+  /**
+   * Whether an edit points the credential somewhere new — a URL field no
+   * longer matches what is stored. The server then refuses to keep the
+   * stored secrets (they are only sent where they were saved), so the form
+   * asks for them again.
+   */
+  get destinationChanged(): boolean {
+    if (this.isNew) return false;
+    const stored = this.data.credential?.values ?? {};
+    return this.fields.some(field =>
+      (field.type === 'url' || field.name === 'server_url')
+      && (this.form.get(field.name)?.value ?? '').toString().trim()
+        !== (stored[field.name] ?? '').toString().trim());
+  }
+
+  /** Whether a stored secret may be left blank to keep it. */
+  private keepsStoredSecret(field: CredentialField): boolean {
+    return field.secret && this.hasStoredSecret(field) && !this.destinationChanged;
+  }
+
+  private updateSecretValidators(): void {
+    for (const field of this.fields) {
+      if (!field.secret || !this.hasStoredSecret(field)) continue;
+      const control = this.form.get(field.name);
+      if (!control) continue;
+      const wanted = this.destinationChanged;
+      if (wanted !== control.hasValidator(Validators.required)) {
+        if (wanted) control.addValidators(Validators.required);
+        else control.removeValidators(Validators.required);
+        control.updateValueAndValidity({ emitEvent: false });
+      }
+    }
   }
 
   /** Rebuild the per-field controls for whichever type is selected. */
@@ -188,12 +223,15 @@ export class HopCredentialEditorDialogComponent implements OnInit {
   }
 
   placeholderFor(field: CredentialField): string {
-    if (field.secret && this.hasStoredSecret(field)) return 'Leave blank to keep the current value';
+    if (this.keepsStoredSecret(field)) return 'Leave blank to keep the current value';
     return field.placeholder;
   }
 
   hintFor(field: CredentialField): string {
-    if (field.secret && this.hasStoredSecret(field)) {
+    if (field.secret && this.hasStoredSecret(field) && this.destinationChanged) {
+      return 'Enter it again: a stored secret is only sent to the server it was saved with.';
+    }
+    if (this.keepsStoredSecret(field)) {
       return field.help
         ? `${field.help} Leave blank to keep the stored value.`
         : 'Leave blank to keep the stored value.';

@@ -16,12 +16,21 @@ from tests.conftest import _get_test_settings, login, make_email, register
 
 @pytest.fixture
 def slug(monkeypatch):
-    """Turn single-org mode on with a slug no organization has yet."""
+    """Turn single-org mode on with a slug no organization has yet, and sign-up
+    open — these tests are about how sign-ups join; invite-only has its own."""
     value = f"acme-{uuid.uuid4().hex[:8]}"
     settings = get_settings()
     monkeypatch.setattr(settings, "single_org_mode", True)
     monkeypatch.setattr(settings, "single_org_slug", value)
+    monkeypatch.setattr(settings, "registration", "open")
     return value
+
+
+@pytest.fixture
+def invite_only(slug, monkeypatch):
+    """Single-org mode with REGISTRATION left unset — the default."""
+    monkeypatch.setattr(get_settings(), "registration", None)
+    return slug
 
 
 @pytest.fixture
@@ -140,6 +149,77 @@ class TestModeOff:
         assert ma.role == mb.role == OrganizationRole.ADMIN
 
 
+class TestInviteOnlyByDefault:
+    INVITE_ONLY = "Sign-up is by invitation only"
+
+    def test_first_account_can_still_sign_up(self, client, db, invite_only):
+        data = register(client)
+        _, [member] = _membership(db, data["email"])
+        assert member.role == OrganizationRole.ADMIN
+
+    def test_later_sign_ups_are_refused(self, client, db, invite_only):
+        register(client)
+        email = make_email()
+        resp = client.post("/api/v1/auth/register", json={"email": email, "password": "SecurePass123!"})
+
+        assert resp.status_code == 403
+        assert self.INVITE_ONLY in resp.json()["detail"]
+        db.expire_all()
+        assert db.query(User).filter(User.email == email).first() is None
+
+    def test_an_existing_email_gets_the_same_answer(self, client, invite_only):
+        """Invite-only doesn't reveal which addresses have accounts."""
+        first = register(client)
+        resp = client.post("/api/v1/auth/register",
+                           json={"email": first["email"], "password": "SecurePass123!"})
+        assert resp.status_code == 403
+        assert self.INVITE_ONLY in resp.json()["detail"]
+
+    def test_uninvited_sso_sign_up_is_refused(self, client, db, invite_only):
+        from fastapi import HTTPException
+
+        register(client)
+        with pytest.raises(HTTPException) as caught:
+            _sso_sign_up(db, make_email())
+        assert caught.value.status_code == 403
+
+    def test_invited_sso_sign_up_is_let_through(self, client, db, invite_only):
+        admin = register(client)
+        headers = {"Authorization": f"Bearer {login(client, admin['email'])}"}
+        email = make_email()
+        resp = client.post("/api/v1/organizations/invitations", headers=headers,
+                           json={"email": email, "role": "member"})
+        assert resp.status_code in (200, 201), resp.text
+
+        _sso_sign_up(db, email)
+        [org] = _orgs(db, invite_only)
+        _, members = _membership(db, email)
+        assert [m.organization_id for m in members] == [org.id]
+
+    def test_existing_users_can_still_sign_in(self, client, invite_only):
+        first = register(client)
+        assert login(client, first["email"])
+
+    def test_providers_report_whether_sign_up_is_offered(self, client, invite_only):
+        assert client.get("/api/v1/auth/sso/providers").json()["self_registration"] is True
+        register(client)
+        assert client.get("/api/v1/auth/sso/providers").json()["self_registration"] is False
+
+    def test_allowed_domains_keep_it_open(self, client, db, invite_only, monkeypatch):
+        monkeypatch.setattr(get_settings(), "allowed_email_domains", "example.com")
+        register(client)
+        second = register(client)  # make_email() uses example.com
+        _, [member] = _membership(db, second["email"])
+        assert member.role == OrganizationRole.MEMBER
+
+    def test_explicit_invite_applies_outside_single_org_mode(self, client, monkeypatch):
+        register(client)  # so the next one is not the first account
+        monkeypatch.setattr(get_settings(), "registration", "invite")
+        resp = client.post("/api/v1/auth/register",
+                           json={"email": make_email(), "password": "SecurePass123!"})
+        assert resp.status_code == 403
+
+
 class TestStartupGuard:
     def _create(self, **overrides):
         from hop_core.app_factory import create_hop_app
@@ -160,6 +240,14 @@ class TestStartupGuard:
 
     def test_mode_with_a_slug_starts(self):
         assert self._create(single_org_mode=True, single_org_slug="acme") is not None
+
+    def test_unknown_registration_mode_refuses_to_start(self):
+        with pytest.raises(RuntimeError, match="REGISTRATION"):
+            self._create(registration="closed")
+
+    def test_open_single_org_warns(self, caplog):
+        self._create(single_org_mode=True, single_org_slug="acme", registration="open")
+        assert "anyone who can reach this app can sign up" in caplog.text
 
 
 @pytest.mark.parametrize("slug,name", [

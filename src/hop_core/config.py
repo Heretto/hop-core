@@ -14,6 +14,8 @@ class HopCoreSettings(BaseSettings):
     app_env: str = "development"
     app_secret_key: str
     app_debug: bool = False
+    # /docs, /redoc and /openapi.json. Unset: on, except with APP_ENV=production.
+    enable_api_docs: Optional[bool] = None
 
     # Database
     database_url: str
@@ -62,6 +64,10 @@ class HopCoreSettings(BaseSettings):
     # slug in title case ("acme-corp" -> "Acme Corp").
     single_org_name: Optional[str] = None
     allowed_email_domains: Optional[str] = None
+    # Who may sign up uninvited: "open" or "invite". Unset, it is "invite" in
+    # SINGLE_ORG_MODE without ALLOWED_EMAIL_DOMAINS, and "open" otherwise.
+    # The first account can always sign up. See hop_core.core.registration.
+    registration: Optional[str] = None
 
     @property
     def allowed_domains_list(self) -> List[str]:
@@ -72,6 +78,14 @@ class HopCoreSettings(BaseSettings):
     # Cookies
     cookie_secure: bool = False
     cookie_domain: Optional[str] = None
+
+    # Reverse proxies whose X-Forwarded-For is believed when rate limiting:
+    # comma-separated CIDRs or addresses. The default trusts loopback and the
+    # private ranges, where a proxy normally sits. Set it to the proxy's own
+    # address to tighten it, or to "" when nothing sits in front of the app.
+    trusted_proxies: str = (
+        "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
+    )
 
     # CORS
     cors_origins: str = "http://localhost:4200"

@@ -365,9 +365,18 @@ start without them:
 
 | Setting | Notes |
 |---|---|
-| `APP_SECRET_KEY` | |
-| `JWT_SECRET_KEY` | distinct value from the above |
+| `APP_SECRET_KEY` | 32+ characters, generated |
+| `JWT_SECRET_KEY` | 32+ characters, generated; distinct from the above |
 | `ENCRYPTION_KEY` | minimum 16 characters |
+
+**`create_hop_app` checks them.** With `APP_ENV=production`, a signing secret
+(`APP_SECRET_KEY`, `JWT_SECRET_KEY`) that is shorter than 32 characters or looks
+copied from an example (`CHANGE_ME`, `change-me-…`, `your-secret…`) stops the
+app from starting, with every problem listed at once — anyone who has read the
+example file could otherwise forge sessions. A placeholder `ENCRYPTION_KEY` is
+only a warning, because replacing it makes stored credentials unreadable (below).
+Production also warns when `COOKIE_SECURE` is false or `APP_DEBUG` is on.
+Outside production all of these are warnings.
 | `DATABASE_URL` | SQLAlchemy URL |
 | `REDIS_URL` | required by `HopCoreSettings`; override it to optional in your subclass if you do not use Redis |
 
@@ -445,6 +454,10 @@ curl -s -o /dev/null -w "%{http_code}\n" "localhost:PORT/api/v1/YOUR_COLLECTION/
 curl -s localhost:PORT/openapi.json | python -c "import json,sys; print(*sorted(json.load(sys.stdin)['paths']),sep='\n')"
 ```
 
+`/openapi.json`, `/docs` and `/redoc` are served everywhere except
+`APP_ENV=production`, where they return 404 unless `ENABLE_API_DOCS=true`. Run
+these checks against a development instance.
+
 **Why.** Three things surprise people:
 
 - Routes live under **`api_prefix`**, default `/api/v1` — not `/api`.
@@ -454,8 +467,13 @@ curl -s localhost:PORT/openapi.json | python -c "import json,sys; print(*sorted(
   get `401 {"detail":"Not authenticated"}`, which is correct behaviour, not a
   misconfiguration. Any unauthenticated health endpoint must be defined outside
   the prefix by your app; hop-core does not provide one.
+- **A 422 carries only `type`, `loc` and `msg` per error.** hop-core replaces
+  FastAPI's validation handler, whose `input` (and `ctx`) echo the submitted
+  body — passwords and tokens included. Read the field from `loc`; don't add
+  your own handler that puts `input` back.
 
-**Fix.** Read the live surface from `/openapi.json`, or browse `/docs`. Generated
+**Fix.** Read the live surface from `/openapi.json`, or browse `/docs`, on a
+development instance (they are off in production). Generated
 docs cannot go stale; a hand-maintained endpoint list in a README always does.
 
 ---
@@ -746,6 +764,10 @@ curl -si https://<app>/api/health | grep -i "strict-transport"
 grep -E "FRONTEND_BASE_URL|OAUTH_REDIRECT_BASE_URL|CORS_ORIGINS" .env
 # All values must start with https:// in production
 
+# Rate limits are per client, not per proxy: after exhausting the login limit
+# from one machine (31 quick failed logins), another machine still gets 401,
+# not 429.
+
 # Proxy forwards required headers (nginx example — adapt for your proxy)
 grep -n "proxy_set_header\|X-Forwarded\|client_max_body_size" /etc/nginx/sites-enabled/<app>
 ```
@@ -774,6 +796,18 @@ grep -n "proxy_set_header\|X-Forwarded\|client_max_body_size" /etc/nginx/sites-e
   and `X-Forwarded-Proto: https` forwarded by the proxy, any code that
   constructs an absolute URL (including OAuth state validation) sees `http://`
   and may build wrong or mismatched redirect URLs.
+
+- **`TRUSTED_PROXIES` and `X-Forwarded-For`** — rate limits (login, sign-up,
+  password reset, credential tests) count per client address. Behind a proxy
+  the TCP peer is the proxy, so hop-core takes the client from
+  `X-Forwarded-For`, but only when the peer is in `TRUSTED_PROXIES` (default:
+  loopback and the private ranges), and reads it **from the right**, skipping
+  trusted hops — the leftmost entry is whatever the client wrote. The proxy
+  must **append** to the header (nginx's `$proxy_add_x_forwarded_for`) or
+  overwrite it, never pass a client's value through alone. If the proxy sits
+  on a public address, add it to `TRUSTED_PROXIES`; if nothing sits in front of
+  the app, set `TRUSTED_PROXIES=` so a client on a private network can't choose
+  its own key. Get this wrong and one client can lock everyone out of login.
 
 - **Proxy body limit** — nginx's `client_max_body_size` defaults to 1 MB; DTD
   uploads go up to `DTD_UPLOAD_MAX_MB` (default 50). Set the proxy's limit at

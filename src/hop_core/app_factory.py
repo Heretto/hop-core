@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 import logging
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from slowapi import _rate_limit_exceeded_handler
@@ -13,6 +14,9 @@ from slowapi.errors import RateLimitExceeded
 from hop_core.config import configure, get_settings, HopCoreSettings
 from hop_core.db import init_engine, init_db
 from hop_core.core.rate_limit import limiter
+from hop_core.core.validation_errors import validation_exception_handler
+from hop_core.core.registration import check_registration_setting
+from hop_core.core.startup_checks import check_settings
 from hop_core.core.csrf import CSRFMiddleware
 from hop_core.core.oauth import init_oauth
 from hop_core.core.logging import setup_logging
@@ -74,6 +78,10 @@ def create_hop_app(
         use_json=(settings.app_env == "production"),
     )
 
+    # After logging is set up, so the warnings come out formatted.
+    check_registration_setting(settings)
+    check_settings(settings)
+
     init_oauth(
         microsoft_client_id=settings.microsoft_oauth_client_id,
         microsoft_client_secret=settings.microsoft_oauth_client_secret,
@@ -97,17 +105,29 @@ def create_hop_app(
         yield
         logger.info("Shutting down...")
 
+    # The interactive docs and schema describe every endpoint to anyone who
+    # asks; in production they are off unless ENABLE_API_DOCS says otherwise.
+    docs_enabled = settings.enable_api_docs
+    if docs_enabled is None:
+        docs_enabled = settings.app_env != "production"
+
     app = FastAPI(
         title=title,
         description=description,
         version=version,
         lifespan=lifespan,
         redirect_slashes=False,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
     )
 
     # Rate limiting
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    # FastAPI's default 422 echoes the submitted body — passwords and tokens
+    # included. This one reports where and why, never what.
+    app.add_exception_handler(RequestValidationError, validation_exception_handler)
 
     # Middleware stack (order matters — outermost first)
     app.add_middleware(SecurityHeadersMiddleware, enable_hsts=settings.cookie_secure)

@@ -210,8 +210,14 @@ _BLOCKED_NETWORKS = [
 ]
 
 
-def validate_server_url(url: str) -> str:
-    """Validate a user-supplied server URL to prevent SSRF."""
+def validate_server_url(url: str, *, allow_unresolved: bool = False) -> str:
+    """Validate a user-supplied server URL to prevent SSRF.
+
+    ``allow_unresolved`` lets a hostname that doesn't resolve *right now*
+    through — for checking at save time, where a DNS hiccup shouldn't block
+    an admin. Every caller that makes a request leaves it off, so the address
+    is checked again when it is actually used.
+    """
     from hop_core.config import get_settings
     settings = get_settings()
 
@@ -230,6 +236,8 @@ def validate_server_url(url: str) -> str:
     try:
         addrinfos = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
     except socket.gaierror:
+        if allow_unresolved:
+            return url
         raise ValueError(f"Cannot resolve hostname: {hostname}")
 
     for family, _, _, _, sockaddr in addrinfos:
