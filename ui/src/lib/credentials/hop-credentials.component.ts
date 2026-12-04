@@ -9,11 +9,12 @@ import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
-import { forkJoin } from 'rxjs';
+import { catchError, forkJoin, of } from 'rxjs';
 import {
   Credential, CredentialField, CredentialTestResult, CredentialTypeSpec, HopCredentialService,
 } from './hop-credential.service';
 import { HopConfirmDialogComponent } from '../shared/hop-confirm-dialog.component';
+import { HopAccountService } from '../shared/hop-account.service';
 import {
   HopCredentialEditorDialogComponent, HopCredentialEditorResult,
 } from './hop-credential-editor-dialog.component';
@@ -52,10 +53,13 @@ interface CredentialGroup {
           <p class="page-intro">
             Connections this application uses. Secrets are encrypted at rest and never
             sent back to the browser.
+            <ng-container *ngIf="!loading && !canManage">
+              Only organization admins can add, change or delete them.
+            </ng-container>
           </p>
         </div>
         <button mat-raised-button color="primary"
-                *ngIf="!loading && currentGroup"
+                *ngIf="!loading && currentGroup && canManage"
                 (click)="addCredential(currentGroup!)">
           <mat-icon>add</mat-icon>
           Add {{ currentGroup?.label }}
@@ -167,11 +171,11 @@ interface CredentialGroup {
                       <mat-spinner *ngIf="testing.has(credential.id)" diameter="20"></mat-spinner>
                       <mat-icon *ngIf="!testing.has(credential.id)">network_check</mat-icon>
                     </button>
-                    <button mat-icon-button matTooltip="Edit"
+                    <button mat-icon-button matTooltip="Edit" *ngIf="canManage"
                             (click)="editCredential(group, credential)">
                       <mat-icon>edit</mat-icon>
                     </button>
-                    <button mat-icon-button matTooltip="Delete"
+                    <button mat-icon-button matTooltip="Delete" *ngIf="canManage"
                             (click)="deleteCredential(credential)">
                       <mat-icon>delete</mat-icon>
                     </button>
@@ -258,12 +262,19 @@ interface CredentialGroup {
 })
 export class HopCredentialsComponent implements OnInit {
   private credentialService = inject(HopCredentialService);
+  private accountService = inject(HopAccountService);
   private dialog = inject(MatDialog);
   private snackBar = inject(MatSnackBar);
   private cdr = inject(ChangeDetectorRef);
 
   groups: CredentialGroup[] = [];
   loading = false;
+  /**
+   * Whether the user is an organization admin, who alone may add, edit or
+   * delete credentials. Members still list and test them. The server
+   * enforces this; the page only stops offering what would be refused.
+   */
+  canManage = false;
   /**
    * Which tab is open. Bound two-way so a refresh after adding a credential
    * leaves the user on the tab they were working in.
@@ -294,8 +305,10 @@ export class HopCredentialsComponent implements OnInit {
     forkJoin({
       types: this.credentialService.listTypes(),
       credentials: this.credentialService.listCredentials(),
+      account: this.accountService.getAccountInfo().pipe(catchError(() => of(null))),
     }).subscribe({
-      next: ({ types, credentials }) => {
+      next: ({ types, credentials, account }) => {
+        this.canManage = account?.organization_role === 'admin';
         this.groups = this.buildGroups(types, credentials);
         this.loading = false;
         this.cdr.markForCheck();

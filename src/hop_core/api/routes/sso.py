@@ -22,6 +22,9 @@ from hop_core.core.rate_limit import limiter
 from hop_core.core.org_context import join_invited_organizations, pending_invitations, token_org_claims
 from hop_core.core.security import create_access_token, create_refresh_token, set_auth_cookies
 from hop_core.core.single_org import get_or_create_single_org, join_single_org
+from hop_core.core.registration import (
+    INVITE_ONLY_DETAIL, require_self_signup_allowed, self_signup_allowed,
+)
 from hop_core.db import get_db
 from hop_core.models.user import User
 from hop_core.models.organization import Organization, OrganizationMember
@@ -101,6 +104,11 @@ def _handle_sso_login(
                 detail="Registration is not allowed for your email domain.",
             )
 
+    # The provider verified this address, so a pending invitation to it is
+    # proof enough to let an invite-only deployment create the account.
+    if not pending_invitations(db, email):
+        require_self_signup_allowed(db, settings)
+
     # Resolved before the user exists: on a fresh database this creates the
     # organization, which commits on its own.
     single_org = get_or_create_single_org(db) if settings.single_org_mode else None
@@ -165,7 +173,7 @@ def _set_auth_cookies_and_respond(user: User, db: Session) -> dict:
 
 
 @router.get("/providers")
-async def get_sso_providers():
+async def get_sso_providers(db: Session = Depends(get_db)):
     settings = get_settings()
     google_enabled = bool(settings.google_oauth_client_id)
     microsoft_enabled = hasattr(oauth, "microsoft") and oauth.microsoft is not None
@@ -174,6 +182,8 @@ async def get_sso_providers():
         "microsoft": microsoft_enabled,
         "sso_only": settings.sso_only,
         "single_org_mode": settings.single_org_mode,
+        # Whether the login page should offer "Create account" at all.
+        "self_registration": self_signup_allowed(db, settings),
     }
     if google_enabled:
         resp["google_client_id"] = settings.google_oauth_client_id
@@ -269,9 +279,17 @@ async def sso_microsoft_callback(request: Request, db: Session = Depends(get_db)
     if not email:
         return RedirectResponse(url=_frontend_url("/login?sso_error=email_not_verified"))
 
-    user = _handle_sso_login(
-        db, provider="microsoft", oauth_id=userinfo["sub"], email=email, name=userinfo.get("name"),
-    )
+    try:
+        user = _handle_sso_login(
+            db, provider="microsoft", oauth_id=userinfo["sub"], email=email, name=userinfo.get("name"),
+        )
+    except HTTPException as exc:
+        # A browser redirect, not an API call: send them back to the login
+        # page with a reason it can show rather than a bare JSON error.
+        if exc.status_code != status.HTTP_403_FORBIDDEN:
+            raise
+        reason = "invite_only" if exc.detail == INVITE_ONLY_DETAIL else "domain_not_allowed"
+        return RedirectResponse(url=_frontend_url(f"/login?sso_error={reason}"))
 
     token_data = _build_token_data(user, db)
     access_token = create_access_token(data=token_data)

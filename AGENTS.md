@@ -454,6 +454,10 @@ curl -s localhost:PORT/openapi.json | python -c "import json,sys; print(*sorted(
   get `401 {"detail":"Not authenticated"}`, which is correct behaviour, not a
   misconfiguration. Any unauthenticated health endpoint must be defined outside
   the prefix by your app; hop-core does not provide one.
+- **A 422 carries only `type`, `loc` and `msg` per error.** hop-core replaces
+  FastAPI's validation handler, whose `input` (and `ctx`) echo the submitted
+  body — passwords and tokens included. Read the field from `loc`; don't add
+  your own handler that puts `input` back.
 
 **Fix.** Read the live surface from `/openapi.json`, or browse `/docs`. Generated
 docs cannot go stale; a hand-maintained endpoint list in a README always does.
@@ -746,6 +750,10 @@ curl -si https://<app>/api/health | grep -i "strict-transport"
 grep -E "FRONTEND_BASE_URL|OAUTH_REDIRECT_BASE_URL|CORS_ORIGINS" .env
 # All values must start with https:// in production
 
+# Rate limits are per client, not per proxy: after exhausting the login limit
+# from one machine (31 quick failed logins), another machine still gets 401,
+# not 429.
+
 # Proxy forwards required headers (nginx example — adapt for your proxy)
 grep -n "proxy_set_header\|X-Forwarded\|client_max_body_size" /etc/nginx/sites-enabled/<app>
 ```
@@ -774,6 +782,18 @@ grep -n "proxy_set_header\|X-Forwarded\|client_max_body_size" /etc/nginx/sites-e
   and `X-Forwarded-Proto: https` forwarded by the proxy, any code that
   constructs an absolute URL (including OAuth state validation) sees `http://`
   and may build wrong or mismatched redirect URLs.
+
+- **`TRUSTED_PROXIES` and `X-Forwarded-For`** — rate limits (login, sign-up,
+  password reset, credential tests) count per client address. Behind a proxy
+  the TCP peer is the proxy, so hop-core takes the client from
+  `X-Forwarded-For`, but only when the peer is in `TRUSTED_PROXIES` (default:
+  loopback and the private ranges), and reads it **from the right**, skipping
+  trusted hops — the leftmost entry is whatever the client wrote. The proxy
+  must **append** to the header (nginx's `$proxy_add_x_forwarded_for`) or
+  overwrite it, never pass a client's value through alone. If the proxy sits
+  on a public address, add it to `TRUSTED_PROXIES`; if nothing sits in front of
+  the app, set `TRUSTED_PROXIES=` so a client on a private network can't choose
+  its own key. Get this wrong and one client can lock everyone out of login.
 
 - **Proxy body limit** — nginx's `client_max_body_size` defaults to 1 MB; DTD
   uploads go up to `DTD_UPLOAD_MAX_MB` (default 50). Set the proxy's limit at

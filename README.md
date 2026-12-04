@@ -20,7 +20,7 @@ A batteries-included platform library for building AI-powered content creation a
 | **Slack** | `hop_core.slack` — post a message to a channel as a `slack` credential's bot, with readable errors, channel validation and markup escaping. See [Posting to Slack](#posting-to-slack) |
 | **Account** | Self-service profile updates (email, password, account deletion) |
 | **Password reset** | Token-based reset flow with SMTP email delivery |
-| **Security** | CSRF double-submit cookie protection, rate limiting via slowapi, SSRF-safe URL validation, security response headers |
+| **Security** | CSRF double-submit cookie protection, rate limiting per client (proxy-aware, via slowapi), SSRF-safe URL validation, security response headers, 422 responses that never echo submitted values |
 | **Admin** | Development-only admin endpoints for inspecting app state |
 | **DITA** | `hop_core.dita` (install the `hop-core[dita]` extra) — DITA 1.3 validation with bundled OASIS grammars (`DitaValidator`: DTD validation via `xmllint`, structural fallback, deterministic auto-fixes) and AI-driven correction (`DitaCorrectionService`: validate→correct loop with any injected AI service). For full DTD validation install `xmllint` (`apt-get install libxml2-utils` / `brew install libxml2`) from libxml2 2.10 or earlier, or 2.12 or later; without it — or on libxml2 2.11, which cannot load the DITA grammar — the validator falls back to structural checks. Each root element is validated against its full OASIS technical-content shell; `DitaValidator(dtd_set=DtdSet(...))` validates against another grammar directory instead. Also DITA → HTML rendering modeled on DITA-OT's HTML5 transform (`DitaRenderer`: every topic type, conref/keyref/filtering hooks, output safe to insert into a page), with an opt-in `POST /dita/render` route (`create_hop_app(include_dita_router=True)`). |
 
@@ -145,6 +145,10 @@ ALLOWED_EMAIL_DOMAINS=     # comma-separated; limits who can create an account
 SINGLE_ORG_MODE=false   # true: every new user joins one organization
 SINGLE_ORG_SLUG=
 SINGLE_ORG_NAME=        # defaults to the slug in title case
+REGISTRATION=           # open | invite; unset: invite in SINGLE_ORG_MODE without ALLOWED_EMAIL_DOMAINS
+
+# Rate limiting behind a reverse proxy: see AGENTS.md §13
+TRUSTED_PROXIES=127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7
 ```
 
 ### 3. Create the app
@@ -358,8 +362,17 @@ SINGLE_ORG_NAME=Acme Corporation   # optional
   (`acme-corp` → "Acme Corp"). An existing organization with that slug is used
   as is.
 - **The first person to join becomes its admin**; everyone after joins as a
-  member. On a fresh install, sign in yourself before opening the app up, or
-  limit sign-ups with `SSO_ONLY` and `ALLOWED_EMAIL_DOMAINS`.
+  member.
+- **Sign-up is invitation-only unless you say otherwise.** Here, signing up
+  makes you a member of the one organization, so with no `ALLOWED_EMAIL_DOMAINS`
+  hop-core defaults `REGISTRATION` to `invite`: the first account can still sign
+  up (and becomes admin), and everyone after that joins through an invitation.
+  Uninvited password and SSO sign-ups get a 403, and the login page stops
+  offering "Create account". An SSO sign-in whose email has a pending
+  invitation is let through. With `ALLOWED_EMAIL_DOMAINS` set, sign-up stays
+  open to those domains. `REGISTRATION=open` restores open sign-up (and logs a
+  warning at startup); `REGISTRATION=invite` also works without
+  `SINGLE_ORG_MODE`. `GET /auth/sso/providers` reports `self_registration`.
 - **Password and SSO sign-ups both join it** — nobody gets a personal
   organization. The registration form drops its organization-name field.
 - **Only new accounts are added.** Users who existed before the mode was turned
@@ -393,6 +406,20 @@ A credential is an encrypted payload plus a **type**. hop-core does not know
 what a Jira token is — an application registers the types it offers, each with
 a *field spec*, and that one registration drives everything: the management
 UI's form, the API's validation, and which fields are safe to return.
+
+**Who can do what.** Credentials belong to the organization. Any member can
+list them (without secrets) and run a connection test; only an **organization
+admin** can create, edit or delete one (403 otherwise), and the hop-ui page
+hides those actions from members. The organization is the one the access token
+names, and membership in it is checked on every request.
+
+**A new destination needs the secrets again.** On update, a blank or omitted
+secret normally keeps the stored one. That rule does not apply when the same
+request changes a `url`-typed field (or `server_url`): every stored secret must
+be entered again, or the update is refused with a 400 — otherwise changing the
+server URL would hand the stored token to whichever host it now names. For a
+type with no field spec, every stored field must be supplied again. The edit
+form asks for the secrets as soon as a URL field changes.
 
 ```python
 from hop_core.credentials import AI_PROVIDER_TYPES, register_builtin_types

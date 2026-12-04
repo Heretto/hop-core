@@ -24,6 +24,8 @@ export interface SSOProviders {
   microsoft: boolean;
   sso_only: boolean;
   single_org_mode: boolean;
+  /** Whether an uninvited visitor may create an account (absent on older backends). */
+  self_registration?: boolean;
   google_client_id?: string;
 }
 

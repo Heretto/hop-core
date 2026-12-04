@@ -27,6 +27,7 @@ from hop_core.core.exceptions import AuthenticationError
 from hop_core.core.org_context import pending_invitations, token_org_claims
 from hop_core.core.rate_limit import limiter
 from hop_core.core.single_org import get_or_create_single_org, join_single_org
+from hop_core.core.registration import require_self_signup_allowed
 from hop_core.api.dependencies import reject_password_auth_if_sso_only
 
 logger = logging.getLogger(__name__)
@@ -62,6 +63,10 @@ async def register(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Registration is not allowed for your email domain.",
             )
+
+    # Before the existing-account check, so an invite-only deployment answers
+    # every uninvited sign-up the same way.
+    require_self_signup_allowed(db, settings)
 
     existing_user = db.query(User).filter(User.email == user_data.email).first()
     if existing_user:

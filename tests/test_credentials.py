@@ -143,3 +143,210 @@ class TestDeleteCredential:
     def test_nonexistent_returns_404(self, client, new_user):
         resp = client.delete(f"/api/v1/credentials/{uuid.uuid4()}", headers=new_user["headers"])
         assert resp.status_code == 404
+
+
+# ── Who may change credentials (members read and test; admins write) ─────────
+
+from hop_core.core.security import create_access_token, decrypt_credentials
+from hop_core.credentials import AI_PROVIDER_TYPES, CredentialTesterRegistry, register_builtin_types
+from hop_core.db import get_session_factory
+from hop_core.models.credential import Credential
+from hop_core.models.enums import CredentialTypeRegistry, OrganizationRole
+from hop_core.models.organization import OrganizationMember
+from hop_core.models.user import User
+from tests.conftest import auth_headers, login, register
+
+HERETTO = {"server_url": "https://acme.heretto.com", "username": "me",
+           "token": "heretto-secret-token"}
+
+
+@pytest.fixture
+def builtin_types():
+    CredentialTypeRegistry.clear()
+    CredentialTesterRegistry.clear()
+    register_builtin_types("jira", "heretto", *AI_PROVIDER_TYPES)
+    yield
+    CredentialTypeRegistry.clear()
+    CredentialTesterRegistry.clear()
+
+
+def _org_id_of(email):
+    db = get_session_factory()()
+    try:
+        return db.query(User).filter(User.email == email).one().current_organization_id
+    finally:
+        db.close()
+
+
+def _join(client, org_id, role=OrganizationRole.MEMBER):
+    """A new user who belongs to ``org_id`` with ``role``; returns auth headers."""
+    data = register(client)
+    db = get_session_factory()()
+    try:
+        user = db.query(User).filter(User.email == data["email"]).one()
+        db.add(OrganizationMember(user_id=user.id, organization_id=org_id, role=role))
+        user.current_organization_id = org_id
+        db.commit()
+        token = create_access_token(data={
+            "sub": str(user.id), "email": user.email,
+            "org_id": str(org_id), "org_role": role.value,
+        })
+    finally:
+        db.close()
+    return auth_headers(token)
+
+
+
+@pytest.fixture
+def org(client, builtin_types):
+    """An admin, a member of the same org, and a Heretto credential."""
+    admin = register(client)
+    admin_headers = auth_headers(login(client, admin["email"]))
+    resp = client.post("/api/v1/credentials", headers=admin_headers, json={
+        "type": "heretto", "name": f"Heretto {uuid.uuid4().hex[:6]}", "credentials": HERETTO,
+    })
+    assert resp.status_code == 200, resp.text
+    org_id = _org_id_of(admin["email"])
+    return {
+        "admin": admin_headers,
+        "member": _join(client, org_id),
+        "credential_id": resp.json()["id"],
+    }
+
+
+def _stored(credential_id):
+    db = get_session_factory()()
+    try:
+        cred = db.query(Credential).filter(Credential.id == uuid.UUID(credential_id)).one()
+        return decrypt_credentials(cred.encrypted_data)
+    finally:
+        db.close()
+
+
+class TestMembersCannotWrite:
+    def test_member_can_list_and_read(self, client, org):
+        assert client.get("/api/v1/credentials", headers=org["member"]).status_code == 200
+        resp = client.get(f"/api/v1/credentials/{org['credential_id']}", headers=org["member"])
+        assert resp.status_code == 200
+        assert "heretto-secret-token" not in resp.text
+
+    def test_member_cannot_create(self, client, org):
+        resp = client.post("/api/v1/credentials", headers=org["member"], json={
+            "type": "heretto", "name": "Mine", "credentials": HERETTO,
+        })
+        assert resp.status_code == 403
+
+    def test_member_cannot_repoint_a_credential(self, client, org):
+        """The exfiltration path: new server_url, token left blank."""
+        resp = client.put(f"/api/v1/credentials/{org['credential_id']}", headers=org["member"],
+                          json={"credentials": {"server_url": "https://attacker.example", "token": ""}})
+        assert resp.status_code == 403
+        assert _stored(org["credential_id"])["server_url"] == "https://acme.heretto.com"
+
+    def test_member_cannot_rename(self, client, org):
+        resp = client.put(f"/api/v1/credentials/{org['credential_id']}", headers=org["member"],
+                          json={"name": "Renamed"})
+        assert resp.status_code == 403
+
+    def test_member_cannot_delete(self, client, org):
+        resp = client.delete(f"/api/v1/credentials/{org['credential_id']}", headers=org["member"])
+        assert resp.status_code == 403
+        assert client.get(f"/api/v1/credentials/{org['credential_id']}",
+                          headers=org["admin"]).status_code == 200
+
+    def test_member_can_still_test(self, client, org, monkeypatch):
+        from hop_core.credentials import CredentialTestResult
+
+        async def ok(payload):
+            return CredentialTestResult(success=True, message="ok")
+
+        CredentialTesterRegistry.register("heretto", ok)
+        resp = client.post(f"/api/v1/credentials/{org['credential_id']}/test", headers=org["member"])
+        assert resp.status_code == 200
+        assert resp.json()["success"] is True
+
+    def test_removed_member_sees_nothing(self, client, org):
+        """A token naming an org the user has since left grants nothing."""
+        db = get_session_factory()()
+        try:
+            from hop_core.core.security import decode_token
+            user_id = decode_token(org["member"]["Authorization"].split()[1])["sub"]
+            db.query(OrganizationMember).filter(
+                OrganizationMember.user_id == uuid.UUID(user_id)).delete()
+            db.commit()
+        finally:
+            db.close()
+
+        assert client.get("/api/v1/credentials", headers=org["member"]).json() == []
+        assert client.get(f"/api/v1/credentials/{org['credential_id']}",
+                          headers=org["member"]).status_code == 404
+
+    def test_second_admin_can_write(self, client, org):
+        org_id = _org_id_of_credential(org["credential_id"])
+        other_admin = _join(client, org_id, OrganizationRole.ADMIN)
+        resp = client.put(f"/api/v1/credentials/{org['credential_id']}", headers=other_admin,
+                          json={"name": "Renamed by admin"})
+        assert resp.status_code == 200
+
+
+def _org_id_of_credential(credential_id):
+    db = get_session_factory()()
+    try:
+        return db.query(Credential).filter(
+            Credential.id == uuid.UUID(credential_id)).one().organization_id
+    finally:
+        db.close()
+
+
+class TestNewDestinationNeedsSecrets:
+    def _put(self, client, org, credentials):
+        return client.put(f"/api/v1/credentials/{org['credential_id']}",
+                          headers=org["admin"], json={"credentials": credentials})
+
+    @pytest.mark.parametrize("credentials", [
+        {"server_url": "https://other.heretto.com", "token": ""},
+        {"server_url": "https://other.heretto.com"},
+        {"server_url": "https://other.heretto.com", "token": "   "},
+    ])
+    def test_changed_url_without_the_secret_is_refused(self, client, org, credentials):
+        resp = self._put(client, org, credentials)
+
+        assert resp.status_code == 400
+        assert "Server URL" in resp.json()["detail"]
+        assert "API Token" in resp.json()["detail"]
+        assert _stored(org["credential_id"]) == HERETTO
+
+    def test_changed_url_with_the_secret_is_saved(self, client, org):
+        resp = self._put(client, org, {"server_url": "https://other.heretto.com",
+                                       "token": "a-new-token-value"})
+
+        assert resp.status_code == 200
+        stored = _stored(org["credential_id"])
+        assert stored["server_url"] == "https://other.heretto.com"
+        assert stored["token"] == "a-new-token-value"
+
+    def test_unchanged_url_keeps_the_blank_secret_rule(self, client, org):
+        resp = self._put(client, org, {"server_url": "https://acme.heretto.com ",
+                                       "username": "someone-else", "token": ""})
+
+        assert resp.status_code == 200
+        stored = _stored(org["credential_id"])
+        assert stored["token"] == "heretto-secret-token"
+        assert stored["username"] == "someone-else"
+
+    def test_unregistered_type_needs_every_stored_field(self, client, new_user):
+        resp = client.post("/api/v1/credentials", headers=new_user["headers"], json={
+            "type": "custom", "name": "Custom",
+            "credentials": {"server_url": "https://a.example.com", "secret": "s3cret-value"},
+        })
+        cred_id = resp.json()["id"]
+
+        resp = client.put(f"/api/v1/credentials/{cred_id}", headers=new_user["headers"],
+                          json={"credentials": {"server_url": "https://b.example.com"}})
+        assert resp.status_code == 400
+        assert "secret" in resp.json()["detail"]
+
+        resp = client.put(f"/api/v1/credentials/{cred_id}", headers=new_user["headers"],
+                          json={"credentials": {"server_url": "https://b.example.com",
+                                                "secret": "s3cret-value"}})
+        assert resp.status_code == 200

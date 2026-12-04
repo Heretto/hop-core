@@ -142,7 +142,8 @@ import { HOP_LOGIN_CONFIG, HopLoginConfig } from '../tokens/hop-login-config.tok
 
           <div class="form-footer">
             <a routerLink="/forgot-password" class="text-link" *ngIf="!isRegisterMode">Forgot password?</a>
-            <button mat-button type="button" class="switch-btn" (click)="switchToRegister()" *ngIf="!ssoOnly">
+            <button mat-button type="button" class="switch-btn" (click)="switchToRegister()"
+                    *ngIf="!ssoOnly && (selfRegistration || isRegisterMode)">
               {{ isRegisterMode ? 'Already have an account? Sign in' : 'Create account' }}
             </button>
           </div>
@@ -372,6 +373,8 @@ export class HopLoginComponent implements OnInit, AfterViewInit {
   microsoftEnabled = false;
   ssoOnly = false;
   singleOrgMode = false;
+  /** False when sign-up is invitation-only: no "Create account" is offered. */
+  selfRegistration = true;
   providersLoaded = false;
 
   loginForm: FormGroup = this.fb.group({
@@ -390,6 +393,8 @@ export class HopLoginComponent implements OnInit, AfterViewInit {
         no_user_info: 'Could not retrieve your account information from the provider.',
         email_not_verified: 'Your email is not verified with the SSO provider.',
         session_failed: 'SSO session could not be established. Please try again.',
+        invite_only: 'Sign-up is by invitation only. If you were invited, use the link in your invitation email; otherwise ask an administrator to invite you.',
+        domain_not_allowed: 'Accounts with your email domain cannot sign up here.',
       };
       this.errorMessage = messages[ssoError] ?? 'SSO sign-in failed. Please try again.';
     }
@@ -400,6 +405,7 @@ export class HopLoginComponent implements OnInit, AfterViewInit {
         this.microsoftEnabled = providers.microsoft;
         this.ssoOnly = providers.sso_only ?? false;
         this.singleOrgMode = providers.single_org_mode ?? false;
+        this.selfRegistration = providers.self_registration ?? true;
         this.providersLoaded = true;
         if (providers.google && providers.google_client_id) {
           this.googleClientId = providers.google_client_id;

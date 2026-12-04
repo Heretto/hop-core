@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 import logging
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from slowapi import _rate_limit_exceeded_handler
@@ -13,6 +14,8 @@ from slowapi.errors import RateLimitExceeded
 from hop_core.config import configure, get_settings, HopCoreSettings
 from hop_core.db import init_engine, init_db
 from hop_core.core.rate_limit import limiter
+from hop_core.core.validation_errors import validation_exception_handler
+from hop_core.core.registration import check_registration_setting
 from hop_core.core.csrf import CSRFMiddleware
 from hop_core.core.oauth import init_oauth
 from hop_core.core.logging import setup_logging
@@ -66,6 +69,7 @@ def create_hop_app(
     # Caught here rather than as a 500 on the first person to sign up.
     if settings.single_org_mode and not (settings.single_org_slug or "").strip():
         raise RuntimeError("SINGLE_ORG_MODE is on but SINGLE_ORG_SLUG is not set.")
+    check_registration_setting(settings)
 
     init_engine(settings.database_url, echo=settings.app_debug)
 
@@ -108,6 +112,9 @@ def create_hop_app(
     # Rate limiting
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    # FastAPI's default 422 echoes the submitted body — passwords and tokens
+    # included. This one reports where and why, never what.
+    app.add_exception_handler(RequestValidationError, validation_exception_handler)
 
     # Middleware stack (order matters — outermost first)
     app.add_middleware(SecurityHeadersMiddleware, enable_hsts=settings.cookie_secure)
