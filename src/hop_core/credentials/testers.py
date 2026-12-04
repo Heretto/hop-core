@@ -177,6 +177,41 @@ async def test_heretto(payload: Dict[str, Any]) -> CredentialTestResult:
     return _failure(f"Heretto returned HTTP {response.status_code}.", exchange)
 
 
+# ── Slack ─────────────────────────────────────────────────────────────────────
+
+async def test_slack(payload: Dict[str, Any]) -> CredentialTestResult:
+    """Ask Slack who the token belongs to. Posts nothing."""
+    from hop_core.slack.client import API_BASE, error_message
+
+    _require(payload, "bot_token")
+    token = str(payload["bot_token"]).strip()
+
+    exchange = None
+    try:
+        async with _client() as client:
+            exchange, response = await _send(
+                client, "POST", f"{API_BASE}/auth.test",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        data = response.json()
+    except Exception:
+        # Network failure, or an answer that isn't Slack's JSON (a 429, a
+        # redirect, an HTML error page) — either way Slack didn't answer.
+        return _failure("Couldn't reach Slack.", exchange)
+    if not isinstance(data, dict):
+        return _failure("Couldn't reach Slack.", exchange)
+
+    if data.get("ok"):
+        team, user = data.get("team") or "unknown", data.get("user") or "unknown"
+        return CredentialTestResult(
+            success=True,
+            message=f"Connected to Slack workspace {team} as {user}.",
+            details={"team": team, "user": user},
+            exchange=exchange,
+        )
+    return _failure(error_message(data.get("error")), exchange)
+
+
 # ── AI providers ──────────────────────────────────────────────────────────────
 #
 # Each sends the smallest possible completion request: it proves the key works
@@ -286,6 +321,7 @@ async def test_gemini(payload: Dict[str, Any]) -> CredentialTestResult:
 BUILTIN_TESTERS = {
     "jira": test_jira,
     "heretto": test_heretto,
+    "slack": test_slack,
     "anthropic": test_anthropic,
     "openai": test_openai,
     "gemini": test_gemini,

@@ -1,8 +1,7 @@
 """Built-in credential types an application can opt into.
 
-hop-core ships the three kinds of credential the Release Notes Agent needs —
-Jira, Heretto, and AI providers — because they are the ones every app built on
-this platform has wanted so far. An app registers the subset that makes sense
+hop-core ships the kinds of credential apps built on this platform have
+wanted so far — Jira, Heretto, Slack, and AI providers. An app registers the subset that makes sense
 for it::
 
     from hop_core.credentials import register_builtin_types
@@ -112,6 +111,24 @@ BUILTIN_CREDENTIAL_TYPES: Dict[str, CredentialTypeSpec] = {
                 label="API Token",
                 type="password",
                 secret=True,
+            ),
+        ],
+    ),
+    "slack": CredentialTypeSpec(
+        type="slack",
+        label="Slack",
+        icon="forum",
+        description="A Slack app's bot token, to post messages to a channel.",
+        fields=[
+            CredentialField(
+                name="bot_token",
+                label="Bot Token",
+                type="password",
+                secret=True,
+                placeholder="xoxb-...",
+                help="A Slack app's Bot User OAuth Token, with the chat:write scope. "
+                     "Invite the app to the channel it should post in. "
+                     "See https://api.slack.com/authentication/token-types#bot",
             ),
         ],
     ),
