@@ -17,6 +17,7 @@ A batteries-included platform library for building AI-powered content creation a
 | **Credentials** | Org-scoped encrypted credential storage (Fernet / PBKDF2), generic CRUD, and a registry of credential *types* with field specs and connection testers — an app picks which types it offers and gets a working management UI, including a Test button, for them |
 | **Agents** | Org-scoped agent configurations — name, a selected AI configuration, markdown context files, reference material (URLs and Heretto files, each with guidance), and a separate feedback memory. CRUD at `/agents`, a chat endpoint for testing one, and `hop_core.agents` (`AgentDefinition`, `AgentRunner`) for running one from a job or workflow |
 | **Heretto browsing** | `/heretto` routes that browse a Heretto CCMS through the organization's Heretto connections — repositories, folders, finding files by name, file details, and resolving a pasted file ID, URL or path. They back the hop-ui file browser. See [Choosing files in Heretto](#choosing-files-in-heretto) |
+| **Slack** | `hop_core.slack` — post a message to a channel as a `slack` credential's bot, with readable errors, channel validation and markup escaping. See [Posting to Slack](#posting-to-slack) |
 | **Account** | Self-service profile updates (email, password, account deletion) |
 | **Password reset** | Token-based reset flow with SMTP email delivery |
 | **Security** | CSRF double-submit cookie protection, rate limiting via slowapi, SSRF-safe URL validation, security response headers |
@@ -396,10 +397,10 @@ UI's form, the API's validation, and which fields are safe to return.
 ```python
 from hop_core.credentials import AI_PROVIDER_TYPES, register_builtin_types
 
-register_builtin_types("jira", "heretto", *AI_PROVIDER_TYPES)
+register_builtin_types("jira", "heretto", "slack", *AI_PROVIDER_TYPES)
 ```
 
-hop-core ships the three kinds the Release Notes Agent uses. Register the
+hop-core ships the kinds of credential its apps have needed so far. Register the
 subset that makes sense for your app — anything you leave out never appears in
 the UI.
 
@@ -407,6 +408,7 @@ the UI.
 |---|---|---|---|
 | `jira` | Jira | Server URL, Email, API Token *(secret)* | `GET /rest/api/3/myself` |
 | `heretto` | Heretto | Server URL, Username, API Token *(secret)* | authenticated `GET /rest/branches/` (Basic auth: username + API token) |
+| `slack` | Slack | Bot Token *(secret)* — a Slack app's Bot User OAuth Token (`xoxb-…`) with `chat:write` | `POST https://slack.com/api/auth.test` (Bearer token); posts nothing |
 | `anthropic`, `openai`, `gemini` | AI Providers | API Key *(secret)*, Model | a 16-token completion |
 
 The three AI provider types share a `group`, so they render as **one** "AI
@@ -503,6 +505,42 @@ registered.
 ```typescript
 { path: 'credentials', loadComponent: () => import('@heretto/hop-ui').then(m => m.HopCredentialsComponent) },
 ```
+
+### Posting to Slack
+
+Register the `slack` type, then post as a stored credential's bot with
+`hop_core.slack`:
+
+```python
+from hop_core.slack import (
+    SlackError, clean_channel, escape, post_message, token_from_credential,
+)
+
+channel = clean_channel(form.channel)      # "#docs-feedback", "docs-feedback" or "C0123ABCD"
+token = token_from_credential(credential)  # a Credential row of type "slack"
+post_message(token, channel, f"New comment: {escape(comment)}")
+```
+
+- **`post_message(token, channel, text, *, transport=None)`** calls
+  `chat.postMessage` with link and media unfurling off. It is synchronous, so it
+  runs as is from a background thread (wrap it in `asyncio.to_thread` from async
+  code). Requests go only to `https://slack.com/api/`, time out after 10 s, and
+  never follow redirects. `transport` takes an `httpx.MockTransport` in tests.
+- **`token_from_credential(credential)`** decrypts the credential and returns
+  its bot token. It raises `SlackError` when the credential can't be decrypted
+  (the server's `ENCRYPTION_KEY` has changed — re-enter it under Credentials) or
+  has no token.
+- **`escape(text)`** replaces `&`, `<` and `>`. Run anything a user typed
+  through it so it can't create `@channel` mentions or links.
+- **`clean_channel(channel)`** accepts a channel name, with or without `#`, or a
+  channel id, and raises `SlackChannelError` (a `ValueError`) otherwise.
+
+Every failure raises **`SlackError`**, whose message is written for people —
+show it as is. Slack's error codes become sentences (`not_in_channel` → "The
+app isn't in that channel. Invite it there (/invite @app)."; unknown codes →
+"Slack said: <code>."), and the table is `hop_core.slack.ERROR_MESSAGES`. HTTP
+429 and Slack's `ratelimited` raise the subclass **`SlackRateLimitError`**.
+Network failures read "Couldn't reach Slack (<ExceptionName>)."
 
 ---
 

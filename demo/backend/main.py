@@ -15,7 +15,7 @@ def get_settings() -> DemoSettings:
 # sense for it; these three are what the Release Notes Agent uses. Registering
 # a type is what puts it in the credentials UI, and the AI provider types are
 # additionally what an agent's model configuration is selected from.
-register_builtin_types("jira", "heretto", *AI_PROVIDER_TYPES)
+register_builtin_types("jira", "heretto", "slack", *AI_PROVIDER_TYPES)
 
 
 app = create_hop_app(

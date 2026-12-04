@@ -36,7 +36,7 @@ ANTHROPIC = {"api_key": "sk-ant-secret", "model": "claude-opus-5"}
 class TestBuiltinTypes:
     def test_ships_the_release_notes_agent_types(self):
         assert set(BUILTIN_CREDENTIAL_TYPES) == {
-            "jira", "heretto", "anthropic", "openai", "gemini",
+            "jira", "heretto", "slack", "anthropic", "openai", "gemini",
         }
 
     def test_apps_choose_which_types_to_register(self):
